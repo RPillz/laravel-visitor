@@ -2,6 +2,13 @@
 
 All notable changes to `laravel-visitor` will be documented in this file.
 
+## v1.3 - 2026-11-28
+
+- Automatic blocks (probe paths, 404 threshold, rate limit) now block the IP only, never the header fingerprint. A fingerprint is shared by every visitor on the same browser and locale, so auto-blocking one locked out unrelated visitors site-wide. Manual fingerprint blocks still apply.
+- The request rate limiter now counts per IP + fingerprint instead of per fingerprint, so combined traffic from many visitors no longer trips it.
+- The 404 threshold now counts distinct missing paths per IP, so refreshing one broken page no longer gets a visitor blocked.
+- Added `exempt_authenticated` (default `true`): logged-in users skip the 404 counter and rate limiter and are never auto-blocked. Persistent blocks still apply.
+
 ## v1.2 - 2026-10-28
 
 - Added `allow_paths` config to exempt trusted paths from bot blocking.

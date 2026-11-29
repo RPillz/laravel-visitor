@@ -22,10 +22,10 @@ beforeEach(function () {
     Cache::flush();
 });
 
-function makeRateLimitRequest(string $accept = 'text/plain'): Request
+function makeRateLimitRequest(string $accept = 'text/plain', string $ip = '1.2.3.4'): Request
 {
     return Request::create('https://example.com/about', 'GET', [], [], [], [
-        'REMOTE_ADDR' => '1.2.3.4',
+        'REMOTE_ADDR' => $ip,
         'HTTP_ACCEPT' => $accept,
         'HTTP_ACCEPT_ENCODING' => 'identity',
     ]);
@@ -83,6 +83,8 @@ it('does not rate-limit when rate_limit is disabled', function () {
 });
 
 it('counts requests separately per fingerprint', function () {
+    config(['visitor.rate_limit.auto_block' => false]);
+
     $middleware = app(TrackVisit::class);
     $requestA = makeRateLimitRequest('text/plain');
     $requestB = makeRateLimitRequest('application/json'); // different accept → different fingerprint
@@ -98,9 +100,24 @@ it('counts requests separately per fingerprint', function () {
     expect($response->getStatusCode())->toBe(200);
 });
 
+it('counts requests separately per IP when the fingerprint is shared', function () {
+    $middleware = app(TrackVisit::class);
+
+    // Many different visitors on the same browser + locale share one header fingerprint.
+    foreach (['10.0.0.1', '10.0.0.2', '10.0.0.3', '10.0.0.4', '10.0.0.5'] as $ip) {
+        $middleware->terminate(makeRateLimitRequest(ip: $ip), new Response('OK', 200));
+        $middleware->terminate(makeRateLimitRequest(ip: $ip), new Response('OK', 200));
+    }
+
+    $response = $middleware->handle(makeRateLimitRequest(ip: '10.0.0.6'), fn () => new Response('OK', 200));
+
+    expect($response->getStatusCode())->toBe(200)
+        ->and(VisitorIgnore::count())->toBe(0);
+});
+
 // --- Auto-block ---
 
-it('writes a VisitorIgnore entry when auto_block is true and threshold is exceeded', function () {
+it('blocks the IP, not the fingerprint, when auto_block is true and threshold is exceeded', function () {
     $middleware = app(TrackVisit::class);
     $request = makeRateLimitRequest();
 
@@ -108,7 +125,13 @@ it('writes a VisitorIgnore entry when auto_block is true and threshold is exceed
         $middleware->terminate($request, new Response('OK', 200));
     }
 
-    expect(VisitorIgnore::where('type', 'header_fingerprint')->where('is_blocked', true)->exists())->toBeTrue();
+    expect(VisitorIgnore::where('type', 'ip')->where('value', '1.2.3.4')->where('is_blocked', true)->exists())->toBeTrue()
+        ->and(VisitorIgnore::where('type', 'header_fingerprint')->exists())->toBeFalse();
+
+    // Another visitor with identical headers on a different IP is unaffected.
+    Cache::flush();
+    $response = $middleware->handle(makeRateLimitRequest(ip: '5.6.7.8'), fn () => new Response('OK', 200));
+    expect($response->getStatusCode())->toBe(200);
 });
 
 it('does not write a VisitorIgnore entry when auto_block is false', function () {
@@ -121,7 +144,7 @@ it('does not write a VisitorIgnore entry when auto_block is false', function () 
         $middleware->terminate($request, new Response('OK', 200));
     }
 
-    expect(VisitorIgnore::where('type', 'header_fingerprint')->where('is_blocked', true)->exists())->toBeFalse();
+    expect(VisitorIgnore::where('is_blocked', true)->exists())->toBeFalse();
 });
 
 it('does not count 429 responses toward the rate limit', function () {
@@ -138,7 +161,7 @@ it('does not count 429 responses toward the rate limit', function () {
     $middleware->terminate($request, new Response('Too Many Requests', 429));
 
     // The block entry should exist with is_automatic=true, same as if we only hit it once.
-    $entries = VisitorIgnore::where('type', 'header_fingerprint')->where('is_blocked', true)->get();
+    $entries = VisitorIgnore::where('type', 'ip')->where('is_blocked', true)->get();
     expect($entries->count())->toBe(1);
 });
 
@@ -147,8 +170,12 @@ it('does not count 429 responses toward the rate limit', function () {
 it('does not rate-limit verified crawlers', function () {
     config(['visitor.verified_crawlers.enabled' => true]);
 
-    app()->instance(VerifiedCrawlerResolver::class, new class extends VerifiedCrawlerResolver {
-        public function isVerified(Request $request): bool { return true; }
+    app()->instance(VerifiedCrawlerResolver::class, new class extends VerifiedCrawlerResolver
+    {
+        public function isVerified(Request $request): bool
+        {
+            return true;
+        }
     });
 
     $middleware = app(TrackVisit::class);
@@ -161,5 +188,5 @@ it('does not rate-limit verified crawlers', function () {
     $response = $middleware->handle($request, fn () => new Response('OK', 200));
 
     expect($response->getStatusCode())->toBe(200);
-    expect(VisitorIgnore::where('type', 'header_fingerprint')->where('is_blocked', true)->exists())->toBeFalse();
+    expect(VisitorIgnore::where('is_blocked', true)->exists())->toBeFalse();
 });

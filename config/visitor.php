@@ -239,16 +239,17 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | Request Rate Limiting (by header fingerprint)
+    | Request Rate Limiting (by IP + header fingerprint)
     |--------------------------------------------------------------------------
-    | Limits the total number of requests from a given header fingerprint
-    | within the configured window. Unlike the probe_404 limiter (which only
-    | counts 404s), this counts every request and therefore catches high-volume
-    | scrapers that hit only valid pages.
+    | Limits the total number of requests from a single client (IP address
+    | combined with header fingerprint) within the configured window. Unlike
+    | the probe_404 limiter (which only counts 404s), this counts every request
+    | and therefore catches high-volume scrapers that hit only valid pages.
     |
-    | When auto_block is true, a fingerprint that exceeds the threshold is
-    | written to visitor_ignores so subsequent requests are caught by the
-    | isBlocked() check rather than re-counted by the rate limiter.
+    | When auto_block is true, the client's IP is written to visitor_ignores
+    | so subsequent requests are caught by the isBlocked() check rather than
+    | re-counted by the rate limiter. Fingerprints are never auto-blocked: one
+    | fingerprint is shared by every visitor on the same browser and locale.
     */
     'rate_limit' => [
         'enabled' => env('VISITOR_RATE_LIMIT', true),
@@ -299,17 +300,23 @@ return [
     'log_blocks' => env('VISITOR_LOG_BLOCKS', true),
 
     'probe_paths' => [
-         'wp-admin*',
-         'wp-login*',
-         '.env*',
-         'phpinfo*',
-         'xmlrpc.php',
+        'wp-admin*',
+        'wp-login*',
+        '.env*',
+        'phpinfo*',
+        'xmlrpc.php',
     ],
 
-    'probe_block_duration' => env('VISITOR_PROBE_BLOCK_DURATION', 60*24*3), // minutes, null = permanent
+    'probe_block_duration' => env('VISITOR_PROBE_BLOCK_DURATION', 60 * 24 * 3), // minutes, null = permanent
+
+    /*
+    | Logged-in users skip the 404 counter and the fingerprint rate limiter, so they
+    | are never auto-blocked. Persistent blocks (ignore list, bot rules) still apply.
+    */
+    'exempt_authenticated' => env('VISITOR_EXEMPT_AUTHENTICATED', true),
 
     'probe_404' => [
-        'threshold' => env('VISITOR_PROBE_404_THRESHOLD', 5), // 404s within the window before blocking
+        'threshold' => env('VISITOR_PROBE_404_THRESHOLD', 5), // distinct 404 paths within the window before blocking
         'window' => env('VISITOR_PROBE_404_WINDOW', 3),        // minutes
     ],
 
@@ -318,7 +325,7 @@ return [
     | Allow Paths
     |--------------------------------------------------------------------------
     | Requests whose path matches any pattern here bypass automatic probe-path
-    | detection, the 404 rate limiter, and the fingerprint rate limiter — the
+    | detection, the 404 rate limiter, and the request rate limiter — the
     | same three mechanisms that verified crawlers bypass. Supports wildcards
     | (* and ?).
     |

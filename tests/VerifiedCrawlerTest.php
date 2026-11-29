@@ -22,7 +22,8 @@ beforeEach(function () {
 
 function fakeVerified(bool $result): void
 {
-    app()->instance(VerifiedCrawlerResolver::class, new class($result) extends VerifiedCrawlerResolver {
+    app()->instance(VerifiedCrawlerResolver::class, new class($result) extends VerifiedCrawlerResolver
+    {
         public function __construct(private bool $verified) {}
 
         public function isVerified(Request $request): bool
@@ -84,12 +85,12 @@ it('still auto-blocks an unverified IP that hits the 404 threshold', function ()
     fakeVerified(false);
     config(['visitor.probe_404' => ['threshold' => 2, 'window' => 5]]);
 
-    $request = Request::create('https://example.com/missing', 'GET', [], [], [], ['REMOTE_ADDR' => '1.2.3.4']);
     $middleware = app(TrackVisit::class);
 
-    $middleware->terminate($request, new Response('Not Found', 404));
-    $middleware->terminate($request, new Response('Not Found', 404));
-    $middleware->terminate($request, new Response('Not Found', 404));
+    foreach (['missing-a', 'missing-b', 'missing-c'] as $path) {
+        $request = Request::create('https://example.com/'.$path, 'GET', [], [], [], ['REMOTE_ADDR' => '1.2.3.4']);
+        $middleware->terminate($request, new Response('Not Found', 404));
+    }
 
     expect(VisitorIgnore::where('type', 'ip')->where('value', '1.2.3.4')->exists())->toBeTrue();
 });
@@ -136,7 +137,8 @@ it('stores is_verified false on the visit by default', function () {
 it('caches the rDNS result per IP', function () {
     $callCount = 0;
 
-    $resolver = new class($callCount) extends VerifiedCrawlerResolver {
+    $resolver = new class($callCount) extends VerifiedCrawlerResolver
+    {
         public function __construct(public int &$callCount) {}
 
         protected function verify(string $ip): bool

@@ -31,6 +31,7 @@ class TrackVisit
         }
 
         $isAllowedPath = $this->isAllowedPath($request);
+        $isExempt = $isAllowedPath || $this->isExemptAuthenticated();
 
         if (! $isAllowedPath && config('visitor.block_probes', true)) {
             if ($this->isProbe($request) && ! $this->verifiedCrawlerResolver->isVerified($request)) {
@@ -39,12 +40,12 @@ class TrackVisit
                 return $this->blockResponse($request, 404);
             }
 
-            if ($this->hasExceeded404RateLimit($request)) {
+            if (! $isExempt && $this->hasExceeded404RateLimit($request)) {
                 return $this->blockResponse($request, 429);
             }
         }
 
-        if (! $isAllowedPath && $this->hasExceededFingerprintRateLimit($request)) {
+        if (! $isExempt && $this->hasExceededFingerprintRateLimit($request)) {
             return $this->blockResponse($request, 429);
         }
 
@@ -54,7 +55,7 @@ class TrackVisit
     public function terminate(Request $request, Response $response): void
     {
         $isVerified = $this->verifiedCrawlerResolver->isVerified($request);
-        $skipAutoBlocking = $isVerified || $this->isAllowedPath($request);
+        $skipAutoBlocking = $isVerified || $this->isAllowedPath($request) || $this->isExemptAuthenticated();
 
         if ($this->shouldTrack($request, $response)) {
             ($isVerified ? $this->visitor->verified() : $this->visitor)->track($request);
@@ -129,9 +130,8 @@ class TrackVisit
         }
 
         $threshold = (int) config('visitor.rate_limit.threshold', 60);
-        $key = 'visitor_rl_'.LaravelVisitor::resolveConnection().'_'.$this->headerFingerprint->compute($request);
 
-        return RateLimiter::tooManyAttempts($key, $threshold);
+        return RateLimiter::tooManyAttempts($this->rateLimitKey($request), $threshold);
     }
 
     protected function trackFingerprintRate(Request $request, Response $response): void
@@ -145,22 +145,34 @@ class TrackVisit
             return;
         }
 
-        $fingerprint = $this->headerFingerprint->compute($request);
         $threshold = (int) config('visitor.rate_limit.threshold', 60);
         $window = (int) config('visitor.rate_limit.window', 1);
-        $key = 'visitor_rl_'.LaravelVisitor::resolveConnection().'_'.$fingerprint;
+        $key = $this->rateLimitKey($request);
 
         RateLimiter::hit($key, $window * 60);
 
         if (config('visitor.rate_limit.auto_block', true) && RateLimiter::tooManyAttempts($key, $threshold)) {
-            $duration = config('visitor.probe_block_duration');
-            $expiresAt = $duration ? now()->addMinutes((int) $duration) : null;
-
-            VisitorIgnore::updateOrCreate(
-                ['type' => 'header_fingerprint', 'value' => $fingerprint],
-                ['is_blocked' => true, 'is_automatic' => true, 'expires_at' => $expiresAt],
-            );
+            $this->autoBlock($request);
         }
+    }
+
+    /**
+     * Rate-limit bucket for a single client. The header fingerprint alone is shared by
+     * every visitor on the same browser + locale, so it is always paired with the IP —
+     * otherwise ordinary combined traffic trips the limit and blocks everyone at once.
+     */
+    protected function rateLimitKey(Request $request): string
+    {
+        return 'visitor_rl_'.LaravelVisitor::resolveConnection().'_'.hash('sha256', $request->ip().'|'.$this->headerFingerprint->compute($request));
+    }
+
+    /**
+     * Logged-in users are never auto-blocked or rate-limited: scanners don't authenticate,
+     * and a real user retrying a broken page shouldn't lock themselves (and their IP) out.
+     */
+    protected function isExemptAuthenticated(): bool
+    {
+        return config('visitor.exempt_authenticated', true) && auth()->check();
     }
 
     protected function trackBlocked(Request $request): void
@@ -228,18 +240,15 @@ class TrackVisit
         $duration = config('visitor.probe_block_duration');
         $expiresAt = $duration ? now()->addMinutes((int) $duration) : null;
 
+        // IP only: a header fingerprint is shared by many legitimate visitors, so blocking
+        // one automatically would lock out everyone with the same browser and locale.
+        // Fingerprints can still be blocked manually from the ignore list.
         if ($request->ip()) {
             VisitorIgnore::updateOrCreate(
                 ['type' => 'ip', 'value' => $request->ip()],
                 ['is_blocked' => true, 'is_automatic' => true, 'expires_at' => $expiresAt],
             );
         }
-
-        $fingerprint = $this->headerFingerprint->compute($request);
-        VisitorIgnore::updateOrCreate(
-            ['type' => 'header_fingerprint', 'value' => $fingerprint],
-            ['is_blocked' => true, 'is_automatic' => true, 'expires_at' => $expiresAt],
-        );
     }
 
     protected function maybeBlockFor404s(Request $request, Response $response): void
@@ -266,6 +275,14 @@ class TrackVisit
         $window = (int) ($config['window'] ?? 5);
 
         $key = 'visitor_404_'.LaravelVisitor::resolveConnection().'_'.$request->ip();
+
+        // Count distinct missing paths, not raw hits: a person refreshing one broken
+        // page is not a scanner walking a list of paths.
+        $seenKey = $key.'_'.hash('sha256', $request->path());
+
+        if (! Cache::add($seenKey, true, $window * 60)) {
+            return;
+        }
 
         RateLimiter::hit($key, $window * 60);
 
