@@ -121,7 +121,7 @@ it('retries the IP list after a short ttl on HTTP failure', function () {
 
 it('handles an exception during IP list fetch gracefully', function () {
     Http::fake([
-        'https://example.com/bots.json' => fn () => throw new \Exception('connection refused'),
+        'https://example.com/bots.json' => fn () => throw new Exception('connection refused'),
     ]);
 
     $resolver = new VerifiedCrawlerResolver;

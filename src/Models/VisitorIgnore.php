@@ -3,9 +3,19 @@
 namespace RPillz\LaravelVisitor\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use RPillz\LaravelVisitor\LaravelVisitor;
 
+/**
+ * @property int $id
+ * @property string $type
+ * @property string $value
+ * @property bool $is_blocked
+ * @property bool $is_automatic
+ * @property Carbon|null $expires_at
+ * @property Carbon|null $created_at
+ */
 class VisitorIgnore extends Model
 {
     const UPDATED_AT = null;

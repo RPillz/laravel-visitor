@@ -3,9 +3,8 @@
 namespace RPillz\LaravelVisitor\Filament\Pages;
 
 use Filament\Pages\Page;
-use RPillz\LaravelVisitor\Filament\Widgets\BouncePagesWidget;
-use RPillz\LaravelVisitor\Models\Visit;
 use RPillz\LaravelVisitor\Filament\Widgets\BotVisitsChartWidget;
+use RPillz\LaravelVisitor\Filament\Widgets\BouncePagesWidget;
 use RPillz\LaravelVisitor\Filament\Widgets\DevicesWidget;
 use RPillz\LaravelVisitor\Filament\Widgets\LandingPagesWidget;
 use RPillz\LaravelVisitor\Filament\Widgets\OverviewStatsWidget;
@@ -13,6 +12,7 @@ use RPillz\LaravelVisitor\Filament\Widgets\ReferrersWidget;
 use RPillz\LaravelVisitor\Filament\Widgets\TopBotsWidget;
 use RPillz\LaravelVisitor\Filament\Widgets\TopPagesWidget;
 use RPillz\LaravelVisitor\Filament\Widgets\VisitsChartWidget;
+use RPillz\LaravelVisitor\Models\Visit;
 
 class VisitorDashboard extends Page
 {
@@ -29,7 +29,7 @@ class VisitorDashboard extends Page
         return 'Visitor Report';
     }
 
-    public function getSubheading(): string|null
+    public function getSubheading(): ?string
     {
         $oldest = Visit::withoutGlobalScope('exclude_blocked')->oldest()->value('created_at');
 

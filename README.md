@@ -27,6 +27,8 @@ Fun fact; this started as a quick way to count visitors. I was blown away to dis
 - **Managed robots.txt** — optionally serve `/robots.txt` with `Disallow` rules via config
 - **Database-driven ignore/block list** — block by IP, user ID, user agent wildcard, or header fingerprint via Filament UI; soft-ignore or hard-block (403 returned); temporary or permanent
 - **Block logging** — records blocked requests for auditing
+- **Friendly block page** — blocked and rate-limited visitors see a page explaining what happened and how to get back in (JSON for API clients)
+- **Human verification (optional)** — real visitors can lift an automatic block or rate limit by solving a self-hosted [Altcha](https://altcha.org) proof-of-work challenge
 - **Filament v5 plugin** with an analytics dashboard and bot management: stats overview, visits chart, top pages, referrers, device breakdown, bot stats, bot list, and ignore/block list management
 
 ## Requirements
@@ -363,6 +365,65 @@ Leave `enabled` as `false` (the default) if your application already manages its
 
 Bots that ignore `robots.txt` are exactly the kind of traffic the probe-path, 404-rate, and fingerprint-rate blocking are designed to catch.
 
+### Block page
+
+Blocked (403) and rate-limited (429) browsers get an HTML page instead of a bare status line. It explains the reason in plain language, mentions shared networks and VPNs for automatic blocks, shows when an automatic block expires, and gives a reference (status, IP, time) the visitor can quote to you. JSON clients get `{"message": ..., "reason": ...}`, and other clients get plain text. Probe paths always answer a plain `404`.
+
+```php
+'block_page' => [
+    'enabled' => env('VISITOR_BLOCK_PAGE', true),
+    'view'    => 'laravel-visitor::blocked',
+    'contact' => env('VISITOR_BLOCK_CONTACT'), // email address or URL shown to visitors
+],
+```
+
+To restyle it, point `view` at your own Blade view or override it at `resources/views/vendor/laravel-visitor/blocked.blade.php`. The view receives `$status`, `$reason` (`auto`, `manual`, `bot` or `rate_limit`), `$expiresAt`, `$retryAfter`, `$ip`, `$reference`, `$contact` and `$challenge` (null when no challenge is offered).
+
+### Human verification (Altcha)
+
+Automatic blocks catch real people too: someone on the same office network, school Wi-Fi or VPN as a scanner, or someone who opens many tabs at once. With [grantholle/laravel-altcha](https://github.com/grantholle/laravel-altcha) installed, the block page offers a self-hosted proof-of-work challenge. No third-party account is needed, and there are no images to pick.
+
+```bash
+composer require grantholle/laravel-altcha
+```
+
+Add an HMAC key to `.env` (any long random string):
+
+```env
+ALTCHA_HMAC_KEY=<output of: php -r "echo bin2hex(random_bytes(32));">
+```
+
+```php
+'challenge' => [
+    'enabled'        => env('VISITOR_CHALLENGE', true),
+    'path'           => 'visitor-verify',
+    'expires'        => env('VISITOR_CHALLENGE_EXPIRES', 120), // seconds to solve a challenge
+    'pass_duration'  => env('VISITOR_CHALLENGE_PASS', 720),    // minutes a solved challenge lasts
+    'escalate_after' => 20,
+    'escalate_window' => 10, // minutes
+    'script_url'     => 'https://cdn.jsdelivr.net/npm/altcha/dist/altcha.min.js',
+],
+```
+
+Solving the challenge sets a signed `visitor_pass` cookie bound to the visitor's IP and User-Agent:
+
+- It lifts **automatic** blocks (probe paths, 404 rate, request rate). Manual ignore-list blocks and bot-name rules are never lifted.
+- The IP's block entry stays, so anyone else on that network is still blocked.
+- It does not exempt the visitor from rate limiting. A pass holder gets a fresh request allowance and has to solve again if they exceed it, so a scraper can't solve once and then crawl freely.
+
+If your app sets a Content-Security-Policy, allow the widget script (`script_url`) and the inline script on the block page.
+
+#### Challenge instead of block
+
+By default, crossing the request-rate or 404-rate threshold writes an automatic IP block. That block affects everyone on the IP for `probe_block_duration` minutes. To show the challenge instead, set:
+
+```php
+'rate_limit' => [/* ... */ 'action' => 'challenge'],
+'probe_404'  => [/* ... */ 'action' => 'challenge'],
+```
+
+The client gets a `429` page with the challenge, and nothing is written to the block list. A client shown `escalate_after` challenges within `escalate_window` minutes without solving one is then blocked automatically. If Altcha isn't installed or configured, `challenge` behaves like `block`.
+
 ### Block logging
 
 Blocked requests are recorded by default for auditing. Disable if you do not need the log:
@@ -520,6 +581,7 @@ return [
         'threshold'  => env('VISITOR_RATE_LIMIT_THRESHOLD', 60), // requests per window
         'window'     => env('VISITOR_RATE_LIMIT_WINDOW', 1),     // minutes
         'auto_block' => env('VISITOR_RATE_LIMIT_AUTO_BLOCK', true),
+        'action'     => env('VISITOR_RATE_LIMIT_ACTION', 'block'),   // or 'challenge'
     ],
 
     // Serve GET /robots.txt with Disallow entries for each listed User-agent
@@ -550,6 +612,25 @@ return [
     'probe_404' => [
         'threshold' => env('VISITOR_PROBE_404_THRESHOLD', 5),
         'window'    => env('VISITOR_PROBE_404_WINDOW', 3), // minutes
+        'action'    => env('VISITOR_PROBE_404_ACTION', 'block'), // or 'challenge'
+    ],
+
+    // Explanatory page shown to blocked and rate-limited browsers
+    'block_page' => [
+        'enabled' => env('VISITOR_BLOCK_PAGE', true),
+        'view'    => 'laravel-visitor::blocked',
+        'contact' => env('VISITOR_BLOCK_CONTACT'),
+    ],
+
+    // Altcha human verification (requires grantholle/laravel-altcha + ALTCHA_HMAC_KEY)
+    'challenge' => [
+        'enabled'         => env('VISITOR_CHALLENGE', true),
+        'path'            => 'visitor-verify',
+        'expires'         => env('VISITOR_CHALLENGE_EXPIRES', 120), // seconds
+        'pass_duration'   => env('VISITOR_CHALLENGE_PASS', 720),    // minutes
+        'escalate_after'  => 20,
+        'escalate_window' => 10, // minutes
+        'script_url'      => 'https://cdn.jsdelivr.net/npm/altcha/dist/altcha.min.js',
     ],
 
     // Paths that bypass probe/404-rate/fingerprint-rate blocking (supports wildcards)

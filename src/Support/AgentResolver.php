@@ -16,10 +16,10 @@ class AgentResolver
 
     // Bots whose UA strings are not reliably named by CrawlerDetect.
     protected static array $uaPatterns = [
-        'meta-externalagent'  => 'Meta-ExternalAgent',
-        'meta-externalads'    => 'Meta-ExternalAds',
+        'meta-externalagent' => 'Meta-ExternalAgent',
+        'meta-externalads' => 'Meta-ExternalAds',
         'meta-externalfetcher' => 'Meta-ExternalFetcher',
-        'meta-webindexer'     => 'Meta-WebIndexer',
+        'meta-webindexer' => 'Meta-WebIndexer',
     ];
 
     public function botName(string $userAgent): ?string

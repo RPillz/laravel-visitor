@@ -11,23 +11,55 @@ use RPillz\LaravelVisitor\Jobs\TrackVisitJob;
 use RPillz\LaravelVisitor\LaravelVisitor;
 use RPillz\LaravelVisitor\Models\VisitorIgnore;
 use RPillz\LaravelVisitor\Support\AgentResolver;
+use RPillz\LaravelVisitor\Support\BlockPage;
+use RPillz\LaravelVisitor\Support\ClientLimits;
 use RPillz\LaravelVisitor\Support\HeaderFingerprint;
+use RPillz\LaravelVisitor\Support\HumanChallenge;
 use RPillz\LaravelVisitor\Support\VerifiedCrawlerResolver;
 use Symfony\Component\HttpFoundation\Response;
 
 class TrackVisit
 {
+    /** Request attribute holding the reason handle() blocked this request, read back in terminate(). */
+    protected const BLOCKED_ATTRIBUTE = 'visitor.block_reason';
+
+    /** Request attribute carrying the block details from block() through to blockResponse(). */
+    protected const BLOCK_CONTEXT_ATTRIBUTE = 'visitor.block_context';
+
+    /** Request attribute set when handle() answered with a challenge instead of a block. */
+    protected const CHALLENGED_ATTRIBUTE = 'visitor.challenged';
+
+    protected HumanChallenge $humanChallenge;
+
+    protected BlockPage $blockPage;
+
+    protected ClientLimits $clientLimits;
+
     public function __construct(
         protected LaravelVisitor $visitor,
         protected AgentResolver $agentResolver,
         protected HeaderFingerprint $headerFingerprint,
         protected VerifiedCrawlerResolver $verifiedCrawlerResolver,
-    ) {}
+        ?HumanChallenge $humanChallenge = null,
+        ?BlockPage $blockPage = null,
+        ?ClientLimits $clientLimits = null,
+    ) {
+        $this->humanChallenge = $humanChallenge ?? app(HumanChallenge::class);
+        $this->blockPage = $blockPage ?? app(BlockPage::class);
+        $this->clientLimits = $clientLimits ?? app(ClientLimits::class);
+    }
 
     public function handle(Request $request, Closure $next): Response
     {
-        if ($this->isBlocked($request)) {
-            return $this->blockResponse($request);
+        if ($this->isChallengeRoute($request)) {
+            return $next($request);
+        }
+
+        $block = $this->findBlock($request);
+
+        // A solved challenge lifts automatic blocks only; manual and bot blocks are deliberate.
+        if ($block && ! ($block['reason'] === 'auto' && $this->humanChallenge->hasValidPass($request))) {
+            return $this->block($request, 403, $block['reason'], $block['expires_at']);
         }
 
         $isAllowedPath = $this->isAllowedPath($request);
@@ -37,16 +69,16 @@ class TrackVisit
             if ($this->isProbe($request) && ! $this->verifiedCrawlerResolver->isVerified($request)) {
                 $this->autoBlock($request);
 
-                return $this->blockResponse($request, 404);
+                return $this->block($request, 404, 'probe');
             }
 
             if (! $isExempt && $this->hasExceeded404RateLimit($request)) {
-                return $this->blockResponse($request, 429);
+                return $this->rateLimitResponse($request, $this->clientLimits->notFoundKey($request), $this->challengesInsteadOfBlocking('probe_404'));
             }
         }
 
         if (! $isExempt && $this->hasExceededFingerprintRateLimit($request)) {
-            return $this->blockResponse($request, 429);
+            return $this->rateLimitResponse($request, $this->rateLimitKey($request), $this->challengesInsteadOfBlocking('rate_limit'));
         }
 
         return $next($request);
@@ -54,8 +86,22 @@ class TrackVisit
 
     public function terminate(Request $request, Response $response): void
     {
+        if ($this->isChallengeRoute($request)) {
+            return;
+        }
+
+        if ($request->attributes->get(self::CHALLENGED_ATTRIBUTE)) {
+            $this->escalateUnsolvedChallenges($request);
+        }
+
         $isVerified = $this->verifiedCrawlerResolver->isVerified($request);
-        $skipAutoBlocking = $isVerified || $this->isAllowedPath($request) || $this->isExemptAuthenticated();
+
+        // Requests already turned away in handle() don't count again: a blocked client
+        // retrying would otherwise keep re-triggering the limiters.
+        $skipAutoBlocking = $isVerified
+            || $request->attributes->has(self::BLOCKED_ATTRIBUTE)
+            || $this->isAllowedPath($request)
+            || $this->isExemptAuthenticated();
 
         if ($this->shouldTrack($request, $response)) {
             ($isVerified ? $this->visitor->verified() : $this->visitor)->track($request);
@@ -99,15 +145,76 @@ class TrackVisit
         return true;
     }
 
+    /**
+     * Turns the request away. The details travel on the request so that blockResponse()
+     * keeps its original signature for subclasses that override it.
+     *
+     * @param  string  $reason  'auto', 'manual', 'bot', 'rate_limit' or 'probe'
+     */
+    protected function block(Request $request, int $status, string $reason, ?int $expiresAt = null, ?int $retryAfter = null): Response
+    {
+        $request->attributes->set(self::BLOCKED_ATTRIBUTE, $reason);
+        $request->attributes->set(self::BLOCK_CONTEXT_ATTRIBUTE, ['expires_at' => $expiresAt, 'retry_after' => $retryAfter]);
+
+        return $this->blockResponse($request, $status);
+    }
+
     protected function blockResponse(Request $request, int $status = 403): Response
     {
         if (config('visitor.log_blocks', false)) {
             $this->trackBlocked($request);
         }
 
-        $messages = [403 => 'Forbidden', 404 => 'Not Found', 429 => 'Too Many Requests'];
+        $reason = $request->attributes->get(self::BLOCKED_ATTRIBUTE) ?? ($status === 429 ? 'rate_limit' : 'manual');
+        $context = $request->attributes->get(self::BLOCK_CONTEXT_ATTRIBUTE, []);
 
-        return response($messages[$status] ?? '', $status);
+        return $this->blockPage->render($request, $status, $reason, $context['expires_at'] ?? null, $context['retry_after'] ?? null);
+    }
+
+    protected function rateLimitResponse(Request $request, string $key, bool $challenge): Response
+    {
+        if ($challenge) {
+            $request->attributes->set(self::CHALLENGED_ATTRIBUTE, true);
+        }
+
+        return $this->block($request, 429, 'rate_limit', retryAfter: RateLimiter::availableIn($key));
+    }
+
+    /**
+     * Whether crossing this limiter's threshold should show a challenge rather than write
+     * an automatic IP block. Read with an in-code default: published configs predate the key.
+     */
+    protected function challengesInsteadOfBlocking(string $limiter): bool
+    {
+        $action = $limiter === 'probe_404'
+            ? (config('visitor.probe_404', [])['action'] ?? 'block')
+            : config('visitor.rate_limit.action', 'block');
+
+        return $action === 'challenge' && $this->humanChallenge->isAvailable();
+    }
+
+    /**
+     * In challenge mode a client that keeps being shown the challenge without solving it
+     * is almost certainly automated — fall back to an automatic block.
+     */
+    protected function escalateUnsolvedChallenges(Request $request): void
+    {
+        if (! $request->ip()) {
+            return;
+        }
+
+        $key = $this->clientLimits->challengeKey($request);
+
+        RateLimiter::hit($key, max(1, (int) config('visitor.challenge.escalate_window', 10)) * 60);
+
+        if (RateLimiter::attempts($key) >= max(1, (int) config('visitor.challenge.escalate_after', 20))) {
+            $this->autoBlock($request);
+        }
+    }
+
+    protected function isChallengeRoute(Request $request): bool
+    {
+        return $request->routeIs('visitor.challenge', 'visitor.challenge.verify');
     }
 
     protected function hasExceeded404RateLimit(Request $request): bool
@@ -118,9 +225,8 @@ class TrackVisit
 
         $config = config('visitor.probe_404', []);
         $threshold = (int) ($config['threshold'] ?? 10);
-        $key = 'visitor_404_'.LaravelVisitor::resolveConnection().'_'.$request->ip();
 
-        return RateLimiter::tooManyAttempts($key, $threshold);
+        return RateLimiter::tooManyAttempts($this->clientLimits->notFoundKey($request), $threshold);
     }
 
     protected function hasExceededFingerprintRateLimit(Request $request): bool
@@ -151,19 +257,19 @@ class TrackVisit
 
         RateLimiter::hit($key, $window * 60);
 
-        if (config('visitor.rate_limit.auto_block', true) && RateLimiter::tooManyAttempts($key, $threshold)) {
+        if (config('visitor.rate_limit.auto_block', true)
+            && RateLimiter::tooManyAttempts($key, $threshold)
+            && ! $this->challengesInsteadOfBlocking('rate_limit')) {
             $this->autoBlock($request);
         }
     }
 
     /**
-     * Rate-limit bucket for a single client. The header fingerprint alone is shared by
-     * every visitor on the same browser + locale, so it is always paired with the IP —
-     * otherwise ordinary combined traffic trips the limit and blocks everyone at once.
+     * Rate-limit bucket for a single client (IP paired with header fingerprint).
      */
     protected function rateLimitKey(Request $request): string
     {
-        return 'visitor_rl_'.LaravelVisitor::resolveConnection().'_'.hash('sha256', $request->ip().'|'.$this->headerFingerprint->compute($request));
+        return $this->clientLimits->rateKey($request);
     }
 
     /**
@@ -237,18 +343,38 @@ class TrackVisit
 
     protected function autoBlock(Request $request): void
     {
-        $duration = config('visitor.probe_block_duration');
-        $expiresAt = $duration ? now()->addMinutes((int) $duration) : null;
-
         // IP only: a header fingerprint is shared by many legitimate visitors, so blocking
         // one automatically would lock out everyone with the same browser and locale.
         // Fingerprints can still be blocked manually from the ignore list.
-        if ($request->ip()) {
-            VisitorIgnore::updateOrCreate(
-                ['type' => 'ip', 'value' => $request->ip()],
-                ['is_blocked' => true, 'is_automatic' => true, 'expires_at' => $expiresAt],
-            );
+        if (! $request->ip()) {
+            return;
         }
+
+        $duration = config('visitor.probe_block_duration');
+        $expiresAt = $duration ? now()->addMinutes((int) $duration) : null;
+
+        $existing = VisitorIgnore::where('type', 'ip')->where('value', $request->ip())->first();
+
+        // Never rewrite a live manual entry: a permanent admin block must not turn into an
+        // expiring (and challenge-liftable) automatic one, and an ignore-only entry such as
+        // the admin's own IP must not become a block.
+        if ($existing && ! $existing->is_automatic && (! $existing->expires_at || $existing->expires_at->isFuture())) {
+            return;
+        }
+
+        if ($existing) {
+            $existing->update(['is_blocked' => true, 'is_automatic' => true, 'expires_at' => $expiresAt]);
+
+            return;
+        }
+
+        VisitorIgnore::create([
+            'type' => 'ip',
+            'value' => $request->ip(),
+            'is_blocked' => true,
+            'is_automatic' => true,
+            'expires_at' => $expiresAt,
+        ]);
     }
 
     protected function maybeBlockFor404s(Request $request, Response $response): void
@@ -274,7 +400,7 @@ class TrackVisit
         $threshold = (int) ($config['threshold'] ?? 10);
         $window = (int) ($config['window'] ?? 5);
 
-        $key = 'visitor_404_'.LaravelVisitor::resolveConnection().'_'.$request->ip();
+        $key = $this->clientLimits->notFoundKey($request);
 
         // Count distinct missing paths, not raw hits: a person refreshing one broken
         // page is not a scanner walking a list of paths.
@@ -286,46 +412,59 @@ class TrackVisit
 
         RateLimiter::hit($key, $window * 60);
 
-        if (RateLimiter::tooManyAttempts($key, $threshold)) {
+        if (RateLimiter::tooManyAttempts($key, $threshold) && ! $this->challengesInsteadOfBlocking('probe_404')) {
             $this->autoBlock($request);
         }
     }
 
     protected function isBlocked(Request $request): bool
     {
+        return $this->findBlock($request) !== null;
+    }
+
+    /**
+     * Why this request is blocked, if it is. Manual entries and bot rules take precedence
+     * over automatic ones, since only automatic blocks can be lifted by a challenge.
+     *
+     * @return array{reason: 'auto'|'manual'|'bot', expires_at: ?int}|null
+     */
+    protected function findBlock(Request $request): ?array
+    {
         $list = $this->getIgnoreList();
-
-        if ($request->ip()) {
-            foreach ($list['ip'] ?? [] as $entry) {
-                if ($entry['is_blocked'] && $entry['value'] === $request->ip() && $this->isActive($entry)) {
-                    return true;
-                }
-            }
-        }
-
-        if (auth()->check()) {
-            foreach ($list['user_id'] ?? [] as $entry) {
-                if ($entry['is_blocked'] && $entry['value'] === (string) auth()->id() && $this->isActive($entry)) {
-                    return true;
-                }
-            }
-        }
-
-        if ($request->userAgent()) {
-            foreach ($list['user_agent'] ?? [] as $entry) {
-                if ($entry['is_blocked'] && Str::is($entry['value'], $request->userAgent()) && $this->isActive($entry)) {
-                    return true;
-                }
-            }
-        }
-
+        $automatic = null;
         $fingerprint = $this->headerFingerprint->compute($request);
-        foreach ($list['header_fingerprint'] ?? [] as $entry) {
-            if ($entry['is_blocked'] && $entry['value'] === $fingerprint && $this->isActive($entry)) {
-                return true;
+
+        $matchers = [
+            'ip' => fn (string $value) => $request->ip() !== null && $value === $request->ip(),
+            'user_id' => fn (string $value) => auth()->check() && $value === (string) auth()->id(),
+            'user_agent' => fn (string $value) => $request->userAgent() !== null && Str::is($value, $request->userAgent()),
+            'header_fingerprint' => fn (string $value) => $value === $fingerprint,
+        ];
+
+        foreach ($matchers as $type => $matches) {
+            foreach ($list[$type] ?? [] as $entry) {
+                if (! $entry['is_blocked'] || ! $this->isActive($entry) || ! $matches((string) $entry['value'])) {
+                    continue;
+                }
+
+                // Entries cached before is_automatic was added count as manual: the safe side.
+                if (! ($entry['is_automatic'] ?? false)) {
+                    return ['reason' => 'manual', 'expires_at' => $entry['expires_at']];
+                }
+
+                $automatic ??= ['reason' => 'auto', 'expires_at' => $entry['expires_at']];
             }
         }
 
+        if ($this->isBlockedBot($request)) {
+            return ['reason' => 'bot', 'expires_at' => null];
+        }
+
+        return $automatic;
+    }
+
+    protected function isBlockedBot(Request $request): bool
+    {
         // Bot name and unverified bot checks — only run when the relevant config is active.
         $blockNames = config('visitor.block_verified_bots', []);
         $blockUnverified = config('visitor.block_unverified_bots', false);
@@ -393,6 +532,7 @@ class TrackVisit
                 ->map(fn ($items) => $items->map(fn ($item) => [
                     'value' => $item->value,
                     'is_blocked' => (bool) $item->is_blocked,
+                    'is_automatic' => (bool) $item->is_automatic,
                     'expires_at' => $item->expires_at?->getTimestamp(),
                 ])->values()->all())
                 ->all();

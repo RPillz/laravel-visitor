@@ -2,6 +2,7 @@
 
 namespace RPillz\LaravelVisitor\Tests;
 
+use GrantHolle\Altcha\AltchaServiceProvider;
 use Illuminate\Database\Eloquent\Factories\Factory;
 use Orchestra\Testbench\TestCase as Orchestra;
 use RPillz\LaravelVisitor\LaravelVisitorServiceProvider;
@@ -20,6 +21,7 @@ class TestCase extends Orchestra
     protected function getPackageProviders($app): array
     {
         return [
+            AltchaServiceProvider::class,
             LaravelVisitorServiceProvider::class,
         ];
     }
@@ -34,6 +36,9 @@ class TestCase extends Orchestra
             'foreign_key_constraints' => true,
         ]);
         config()->set('visitor.connection', 'visitor');
+        config()->set('app.key', 'base64:'.base64_encode(str_repeat('k', 32)));
+        config()->set('altcha.hmac_key', 'test-hmac-key');
+        config()->set('altcha.testing_bypass', 'valid');
 
         $migration = include __DIR__.'/../database/migrations/create_visits_table.php.stub';
         $migration->up();

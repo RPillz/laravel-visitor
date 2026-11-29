@@ -84,8 +84,12 @@ it('does not block when block_verified_bots is empty', function () {
 it('blocks an identified bot that fails verification when block_unverified_bots is true', function () {
     config(['visitor.block_unverified_bots' => true]);
 
-    app()->instance(VerifiedCrawlerResolver::class, new class extends VerifiedCrawlerResolver {
-        public function isVerified(Request $request): bool { return false; }
+    app()->instance(VerifiedCrawlerResolver::class, new class extends VerifiedCrawlerResolver
+    {
+        public function isVerified(Request $request): bool
+        {
+            return false;
+        }
     });
 
     $request = Request::create('https://example.com/about', 'GET', [], [], [], [
@@ -101,8 +105,12 @@ it('blocks an identified bot that fails verification when block_unverified_bots 
 it('allows a verified bot through when block_unverified_bots is true', function () {
     config(['visitor.block_unverified_bots' => true]);
 
-    app()->instance(VerifiedCrawlerResolver::class, new class extends VerifiedCrawlerResolver {
-        public function isVerified(Request $request): bool { return true; }
+    app()->instance(VerifiedCrawlerResolver::class, new class extends VerifiedCrawlerResolver
+    {
+        public function isVerified(Request $request): bool
+        {
+            return true;
+        }
     });
 
     $request = Request::create('https://example.com/about', 'GET', [], [], [], [
@@ -118,8 +126,12 @@ it('allows a verified bot through when block_unverified_bots is true', function 
 it('does not block an unverified bot when block_unverified_bots is false', function () {
     config(['visitor.block_unverified_bots' => false]);
 
-    app()->instance(VerifiedCrawlerResolver::class, new class extends VerifiedCrawlerResolver {
-        public function isVerified(Request $request): bool { return false; }
+    app()->instance(VerifiedCrawlerResolver::class, new class extends VerifiedCrawlerResolver
+    {
+        public function isVerified(Request $request): bool
+        {
+            return false;
+        }
     });
 
     $request = Request::create('https://example.com/about', 'GET', [], [], [], [
@@ -135,8 +147,12 @@ it('does not block an unverified bot when block_unverified_bots is false', funct
 it('does not block a request with no bot name when block_unverified_bots is true', function () {
     config(['visitor.block_unverified_bots' => true]);
 
-    app()->instance(VerifiedCrawlerResolver::class, new class extends VerifiedCrawlerResolver {
-        public function isVerified(Request $request): bool { return false; }
+    app()->instance(VerifiedCrawlerResolver::class, new class extends VerifiedCrawlerResolver
+    {
+        public function isVerified(Request $request): bool
+        {
+            return false;
+        }
     });
 
     // Generic browser UA — no bot name resolved.
@@ -159,8 +175,12 @@ it('block_verified_bots blocks even when verification passes', function () {
     ]);
 
     // Even if verification passes, block_verified_bots wins.
-    app()->instance(VerifiedCrawlerResolver::class, new class extends VerifiedCrawlerResolver {
-        public function isVerified(Request $request): bool { return true; }
+    app()->instance(VerifiedCrawlerResolver::class, new class extends VerifiedCrawlerResolver
+    {
+        public function isVerified(Request $request): bool
+        {
+            return true;
+        }
     });
 
     $request = Request::create('https://example.com/about', 'GET', [], [], [], [
@@ -181,8 +201,12 @@ it('allows an agent matching allow_agents through block_unverified_bots', functi
         'visitor.allow_agents' => ['Phare'],
     ]);
 
-    app()->instance(VerifiedCrawlerResolver::class, new class extends VerifiedCrawlerResolver {
-        public function isVerified(Request $request): bool { return false; }
+    app()->instance(VerifiedCrawlerResolver::class, new class extends VerifiedCrawlerResolver
+    {
+        public function isVerified(Request $request): bool
+        {
+            return false;
+        }
     });
 
     $request = Request::create('https://example.com/', 'GET', [], [], [], [
@@ -217,8 +241,12 @@ it('still blocks agents not matching allow_agents when block_unverified_bots is 
         'visitor.allow_agents' => ['Phare'],
     ]);
 
-    app()->instance(VerifiedCrawlerResolver::class, new class extends VerifiedCrawlerResolver {
-        public function isVerified(Request $request): bool { return false; }
+    app()->instance(VerifiedCrawlerResolver::class, new class extends VerifiedCrawlerResolver
+    {
+        public function isVerified(Request $request): bool
+        {
+            return false;
+        }
     });
 
     $request = Request::create('https://example.com/', 'GET', [], [], [], [

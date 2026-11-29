@@ -2,6 +2,9 @@
 
 namespace RPillz\LaravelVisitor;
 
+use GrantHolle\Altcha\Altcha;
+use Illuminate\Contracts\Http\Kernel as HttpKernel;
+use Illuminate\Foundation\Http\Kernel as FoundationHttpKernel;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
@@ -9,6 +12,7 @@ use Illuminate\Support\Facades\Schema;
 use RPillz\LaravelVisitor\Commands\ForgetVisitorCommand;
 use RPillz\LaravelVisitor\Commands\InstallVisitorCommand;
 use RPillz\LaravelVisitor\Commands\PruneVisitsCommand;
+use RPillz\LaravelVisitor\Http\Controllers\ChallengeController;
 use RPillz\LaravelVisitor\Http\Middleware\TrackVisit;
 use Spatie\LaravelPackageTools\Package;
 use Spatie\LaravelPackageTools\PackageServiceProvider;
@@ -20,7 +24,7 @@ class LaravelVisitorServiceProvider extends PackageServiceProvider
         $package
             ->name('laravel-visitor')
             ->hasConfigFile()
-            ->hasViews()
+            ->hasViews('laravel-visitor')
             ->hasMigration('create_visits_table')
             ->hasMigration('create_visitor_ignores_table')
             ->hasCommands([
@@ -80,8 +84,6 @@ class LaravelVisitorServiceProvider extends PackageServiceProvider
 
     public function boot(): void
     {
-        $this->loadViewsFrom(__DIR__.'/../resources/views', 'laravel-visitor');
-
         parent::boot();
 
         $this->ensureSqliteDatabaseExists();
@@ -89,7 +91,7 @@ class LaravelVisitorServiceProvider extends PackageServiceProvider
         $this->app['router']->aliasMiddleware('visitor.track', TrackVisit::class);
 
         if (config('visitor.auto_track', true)) {
-            $this->app['router']->pushMiddlewareToGroup('web', TrackVisit::class);
+            $this->addTrackingToWebGroup();
         }
 
         Route::get('robots.txt', function () {
@@ -107,7 +109,44 @@ class LaravelVisitorServiceProvider extends PackageServiceProvider
             return response(implode("\n", $lines), 200, ['Content-Type' => 'text/plain; charset=utf-8']);
         })->name('visitor.robots-txt');
 
+        $this->registerChallengeRoutes();
+
         $this->warnIfQueueIsSynchronous();
+    }
+
+    /**
+     * The HTTP kernel overwrites the router's middleware groups with its own when it is
+     * constructed, so a group pushed only to the router is lost if the kernel resolves
+     * after boot. Append to the kernel's group as well (immediately when it is already
+     * resolved, otherwise as soon as it is).
+     */
+    protected function addTrackingToWebGroup(): void
+    {
+        $this->app['router']->pushMiddlewareToGroup('web', TrackVisit::class);
+
+        $this->callAfterResolving(HttpKernel::class, function ($kernel) {
+            if ($kernel instanceof FoundationHttpKernel && array_key_exists('web', $kernel->getMiddlewareGroups())) {
+                $kernel->appendMiddlewareToGroup('web', TrackVisit::class);
+            }
+        });
+    }
+
+    /**
+     * The human-verification challenge needs grantholle/laravel-altcha (optional). The
+     * controller also refuses requests while ALTCHA_HMAC_KEY is unset.
+     */
+    protected function registerChallengeRoutes(): void
+    {
+        if (! config('visitor.challenge.enabled', true) || ! class_exists(Altcha::class)) {
+            return;
+        }
+
+        $path = trim((string) config('visitor.challenge.path', 'visitor-verify'), '/');
+
+        Route::middleware(['web', 'throttle:10,1,visitor-challenge'])->group(function () use ($path) {
+            Route::get($path.'/challenge', [ChallengeController::class, 'challenge'])->name('visitor.challenge');
+            Route::post($path, [ChallengeController::class, 'verify'])->name('visitor.challenge.verify');
+        });
     }
 
     protected function ensureSqliteDatabaseExists(): void

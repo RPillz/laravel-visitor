@@ -256,6 +256,7 @@ return [
         'threshold' => env('VISITOR_RATE_LIMIT_THRESHOLD', 60), // requests per window
         'window' => env('VISITOR_RATE_LIMIT_WINDOW', 1),        // minutes
         'auto_block' => env('VISITOR_RATE_LIMIT_AUTO_BLOCK', true),
+        'action' => env('VISITOR_RATE_LIMIT_ACTION', 'block'), // 'block' or 'challenge' (see Human Verification below)
     ],
 
     /*
@@ -318,6 +319,55 @@ return [
     'probe_404' => [
         'threshold' => env('VISITOR_PROBE_404_THRESHOLD', 5), // distinct 404 paths within the window before blocking
         'window' => env('VISITOR_PROBE_404_WINDOW', 3),        // minutes
+        'action' => env('VISITOR_PROBE_404_ACTION', 'block'),  // 'block' or 'challenge' (see Human Verification below)
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Block Page
+    |--------------------------------------------------------------------------
+    | Blocked and rate-limited browsers get an HTML page explaining what
+    | happened and how to get access back. API clients get JSON; anything
+    | else gets plain text. Probe paths always answer a plain 404.
+    |
+    | To restyle the page, point 'view' at your own Blade view or override it
+    | at resources/views/vendor/laravel-visitor/blocked.blade.php. 'contact'
+    | is an email address or URL shown to visitors blocked by mistake.
+    */
+    'block_page' => [
+        'enabled' => env('VISITOR_BLOCK_PAGE', true),
+        'view' => 'laravel-visitor::blocked',
+        'contact' => env('VISITOR_BLOCK_CONTACT'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Human Verification (Altcha)
+    |--------------------------------------------------------------------------
+    | Lets a real visitor lift an automatic block or rate limit by solving a
+    | self-hosted Altcha proof-of-work challenge on the block page. Requires:
+    |
+    |     composer require grantholle/laravel-altcha
+    |     ALTCHA_HMAC_KEY=<random 64-char hex string> in .env
+    |
+    | A solved challenge sets a signed cookie, bound to the visitor's IP and
+    | User-Agent, for pass_duration minutes. It bypasses automatic blocks only
+    | — manual ignore-list blocks and bot rules still apply — and does not
+    | exempt the visitor from rate limiting.
+    |
+    | Set rate_limit.action or probe_404.action to 'challenge' to show the
+    | challenge instead of writing an automatic IP block when a limit is
+    | crossed. A client shown escalate_after challenges within
+    | escalate_window minutes without solving one is then blocked as usual.
+    */
+    'challenge' => [
+        'enabled' => env('VISITOR_CHALLENGE', true),
+        'path' => 'visitor-verify',
+        'expires' => env('VISITOR_CHALLENGE_EXPIRES', 120),    // seconds to solve a challenge
+        'pass_duration' => env('VISITOR_CHALLENGE_PASS', 720), // minutes a solved challenge lasts
+        'escalate_after' => 20,
+        'escalate_window' => 10, // minutes
+        'script_url' => 'https://cdn.jsdelivr.net/npm/altcha/dist/altcha.min.js',
     ],
 
     /*
